@@ -4,7 +4,7 @@
 #include <stdlib.h>
 
 #define MAX_INPUT 256
-#define MAX_ARGS 4
+#define MAX_ARGS 5
 #define MAX_PROCESSES 100
 
 // Allocated partition of memory
@@ -19,52 +19,124 @@ int count = 0;
 int max_memory = 0;
 
 // First fit function
-void firstFit(char *name, int size) {
-    int start = 0;
-    int i = 0;
+// void firstFit(char *name, int size) {
+//     int start = 0;
+//     int i = 0;
 
-    for (i = 0; i < count; i++) {
-        if (partitions[i].start - start >= size) {
-            break;
+//     for (i = 0; i < count; i++) {
+//         if (partitions[i].start - start >= size) {
+//             break;
+//         }
+
+//         start = partitions[i].start + partitions[i].size;
+//     }
+
+//     if (count == MAX_PROCESSES || (i == count && max_memory - start < size)) {
+//         printf("No hole of sufficient size\n");
+//         return;
+//     }
+
+//     for (int j = count; j > i; j--) {
+//         partitions[j] = partitions[j - 1];
+//     }
+
+//     snprintf(partitions[i].name, sizeof(partitions[i].name), "%s", name);
+//     partitions[i].start = start;
+//     partitions[i].size = size;
+//     count++;
+
+//     printf("Successfully allocated %d to process %s\n", size, name);
+// }
+
+// Best fit function
+void best_fit(char *name, int size) {
+    int holes = 0;
+    int start = 0;
+
+    for (int i = 0; i <= count; i++) {
+        int end = (i < count) ? partitions[i].start : max_memory;
+
+        if (end > start) {
+            holes++;
         }
 
-        start = partitions[i].start + partitions[i].size;
+        if (i < count) {
+            start = partitions[i].start + partitions[i].size;
+        }
     }
 
-    if (count == MAX_PROCESSES || (i == count && max_memory - start < size)) {
+    int best = -1;
+    int best_start = 0;
+    int best_delta = max_memory + 1;
+    int index = 0;
+    start = 0;  
+    
+    for (int i = 0; i <= count; i++) {
+        int end = (i < count) ? partitions[i].start : max_memory;
+
+        if (end > start) {
+            int delta = end - start- size;
+
+            if (delta >= 0) {
+                if (holes > 1) {
+                printf("index = %d delta = %d best delta = %d\n", index, delta, best_delta);        
+                }           
+                if (delta < best_delta) {
+                    best = i;
+                    best_start = start;
+                    best_delta = delta;
+                }  
+            }  
+            index++;
+        }
+
+        if (i < count) {
+            start = partitions[i].start + partitions[i].size;
+        }
+    }
+
+    if (best == -1 || count == MAX_PROCESSES) {
         printf("No hole of sufficient size\n");
         return;
     }
 
-    for (int j = count; j > i; j--) {
+    for (int j = count; j > best; j--) {
         partitions[j] = partitions[j - 1];
     }
 
-    snprintf(partitions[i].name, sizeof(partitions[i].name), "%s", name);
-    partitions[i].start = start;
-    partitions[i].size = size;
+    snprintf(partitions[best].name, sizeof(partitions[best].name), "%s", name);
+    partitions[best].start = best_start;
+    partitions[best].size = size;
     count++;
 
     printf("Successfully allocated %d to process %s\n", size, name);
+}
+
+// Coalescing holes after releasing memory (for gradescope)
+void coalesce_holes(int index) {
+    for (int j = index; j < count - 1; j++) {
+        partitions[j] = partitions[j + 1];
+    }
+    count--;
 }
 
 // Releasing memory of a process
 void release(char *name) {
     for (int i = 0; i < count; i++) {
         if (strcmp(partitions[i].name, name) == 0) {
-            printf("Releasing memory of process %s\n", name);
+            printf("Releasing memory for process %s\n", name);
             
             for (int j = i; j < count - 1; j++) {
                 partitions[j] = partitions[j + 1];
             }
-            count--;
+            coalesce_holes(i);
 
-            printf("Successfully released memory of process %s\n", name);
+            printf("Successfully released memory for process %s\n", name);
             return;
         }
     }
 
-    printf("Process %s not found\n", name);
+    printf("Unable to release memory for process %s\n", name);
 }
 
 // Moving all partitions to the start memory, leaving one hole at the end
@@ -80,7 +152,7 @@ void compact(void) {
 }
 
 // Status command function
-void status(void) {
+void print_status(void) {
     int allocated = 0;
 
     for (int i = 0; i < count; i++) {
@@ -114,7 +186,7 @@ int main(int argc, char *argv[]) {
     }
     max_memory = atoi(argv[1]);
 
-    printf("The First Fit approach has been implemented and the allocated %d bytes of memory.\n", max_memory);
+    printf("Allocated %d bytes of memory.\n", max_memory);
     
     char input[MAX_INPUT];
     char *args[MAX_ARGS];
@@ -148,7 +220,7 @@ int main(int argc, char *argv[]) {
         // RQ command section
         else if (strcmp(args[0], "RQ") == 0) {
             if (num_args != 4) {
-                printf("Usage: RQ <process_name> <size>\n");
+                printf("Usage: RQ <process_name> <size> <B>\n");
                 continue;
             }
 
@@ -158,11 +230,12 @@ int main(int argc, char *argv[]) {
                 continue;
             }
 
-            if (strcmp(args[3], "F") != 0) {
-                printf("Only First Fit (F) is implemented\n");
+            if (strcmp(args[3], "B") != 0) {
+                printf("Strategy must be Best Fit\n");
+                continue;
             }
 
-            firstFit(args[1], size);
+            best_fit(args[1], size);
         }
 
         // RL command section
@@ -182,7 +255,7 @@ int main(int argc, char *argv[]) {
 
         // Status command section
         else if (strcmp(args[0], "Status") == 0) {
-            status();
+            print_status();
         }
         else {
             printf("Invalid command\n");
