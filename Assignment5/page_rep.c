@@ -4,4 +4,7 @@
 #include <stdlib.h>
 #include <pthread.h>
 
-int main() {}
+int main() {
+
+    return 0;
+}
