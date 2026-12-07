@@ -164,9 +164,10 @@ void SCH_repl(int page)
     sch_ptr = (sch_ptr + 1) % nr_frames;
 }
 
-// SIMULATION DRIVER --- NEEDS FIXES !!!
+// ALG_FIFO = 0, ALG_LRU = 1, ALG_SCH = 2
 enum { ALG_FIFO, ALG_LRU, ALG_SCH };
 
+// reference string simulation
 static int simulate(int alg, const int *rs, int RS_len)
 {
     int i, f, faults = 0;
@@ -202,10 +203,10 @@ static int simulate(int alg, const int *rs, int RS_len)
     return faults;
 }
 
-// needs replace with commandline input --- NEEDS FIXES !!!
-static void print_usage(const char *prog)
+// helper function to print user input instructions
+static void input_instructions(const char *prog)
 {
-    fprintf(stderr, "Usage: %s RS_len nr_pages nr_frames ext pp trans seed.\n", prog);
+    fprintf(stderr, "Please input:%s RS_len nr_pages nr_frames ext pp trans seed.\n", prog);
     fprintf(stderr, "Example: %s 10000 10000 10 10 20 10 42\n", prog);
 }
 
@@ -264,7 +265,7 @@ int main(int argc, char *argv[])
         if (has_bad_separator(argv[i])) {
             fprintf(stderr, "Error: Invalid input \"%s\".\n", argv[i]);
             fprintf(stderr, "Please separate input values using a space character.\n");
-            print_usage(argv[0]);
+            input_instructions(argv[0]);
             return 1;
         }
     }
@@ -273,15 +274,13 @@ int main(int argc, char *argv[])
     if (nr_given < NR_PARAMS) {
         fprintf(stderr, "Error: Too few input values (%d given, %d required).\n",
                 nr_given, NR_PARAMS);
-        fprintf(stderr, "Please input: RS_len nr_pages nr_frames ext pp trans seed.\n");
-        print_usage(argv[0]);
+        input_instructions(argv[0]);
         return 1;
     }
     if (nr_given > NR_PARAMS) {
         fprintf(stderr, "Error: Too many input values (%d given, %d required).\n",
                 nr_given, NR_PARAMS);
-        fprintf(stderr, "Please input: RS_len nr_pages nr_frames ext pp trans seed.\n");
-        print_usage(argv[0]);
+        input_instructions(argv[0]);
         return 1;
     }
 
@@ -290,7 +289,7 @@ int main(int argc, char *argv[])
         if (parse_int(argv[i + 1], &vals[i]) != 0) {
             fprintf(stderr, "Error: %s = \"%s\" is not a non-negative integer.\n",
                     names[i], argv[i + 1]);
-            print_usage(argv[0]);
+            input_instructions(argv[0]);
             return 1;
         }
     }
