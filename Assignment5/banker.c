@@ -13,24 +13,30 @@
 #define LINE_LEN 1024                       // reading length for each line in the input file
 
 // initialize data structures
-static int  n = 0;     /* n = number of customers (threads)   */
-static int  m = 0;     /* m = number of resource types        */
+static int  n = 0; // n = count of customer thread, each element will be indexed as i
+static int  m = 0; // m = count of resource types, each element will be indexed as j
 
-static int  *total;              /* total instances of each type [m]    */
-static int  *available;          /* available[j]          [m]           */
-static int **maximum;            /* maximum[i][j]         [n][m]        */
-static int **allocation;         /* allocation[i][j]      [n][m]        */
-static int **need;               /* need[i][j] = max - allocation       */
+static int *total;          // total instances of each resouce type provided in this system
+static int *available;      // total instances of each resource type that are currently available
+
+static int **maximum;       // the maximum needs of each customer thread
+                            // maximum[i][j] = the maximum need for resource j of customer i
+
+static int **allocation;    // the allocated instances for each customer thread
+                            // allocation[i][j] = the allocated instances of resource j for customer i
+
+static int **need;          // the remaining needs of each customer thread, where needs = maximum - allocation
+                            // need[i][j] = the remaining needs for resource j of customer i
 
 // thread synchronization
 static pthread_mutex_t lock      = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  turn_cond = PTHREAD_COND_INITIALIZER;
-static int  *safe_seq;           /* safe sequence computed for Run      */
-static int   turn = 0;           /* position in safe_seq allowed to run */
+static int  *safe_seq; // safe sequence for Run
+static int   turn = 0; // position of the next customer thread to run in the safe sequence
 
 typedef struct {
-    int customer;                /* customer number                     */
-    int position;                /* its position in the safe sequence   */
+    int customer; // customer thread number (converted from [0,n-1] to [1,n])
+    int position; // customer thread position in the safe sequence
 } thread_arg_t;
 
 // memory allocation helper functions
@@ -39,7 +45,7 @@ static void *xmalloc(size_t size)
     void *p = malloc(size);
     if (p == NULL) {
         perror("malloc");
-        exit(EXIT_FAILURE);
+        exit(1);
     }
     return p;
 }
@@ -102,7 +108,7 @@ static int read_input_file(const char *filename)
     int rows = 0;
 
     if (fp == NULL) {
-        fprintf(stderr, "Error: cannot open input file \"%s\"\n", filename);
+        printf( "Error: cannot open input file \"%s\"\n", filename);
         return -1;
     }
 
@@ -112,7 +118,7 @@ static int read_input_file(const char *filename)
             rows++;
     }
     if (rows == 0) {
-        fprintf(stderr, "Error: input file \"%s\" is empty\n", filename);
+        printf( "Error: input file \"%s\" is empty\n", filename);
         fclose(fp);
         return -1;
     }
@@ -126,44 +132,45 @@ static int read_input_file(const char *filename)
     rewind(fp);
     int i = 0;
     while (i < n && fgets(line, sizeof(line), fp) != NULL) {
+        // skip blank lines (lines with only whitespaces)
         if (strspn(line, " \t\r\n") == strlen(line))
-            continue;                       /* skip blank lines */
+            continue;
 
         int j = 0;
         char *tok = strtok(line, ", \t\r\n");
         while (tok != NULL) {
             int value;
             if (j >= m) {
-                fprintf(stderr,
-                        "Error: customer %d in \"%s\" has more than %d "
+                printf(
+                        "Error: Customer %d in \"%s\" has more than %d "
                         "resource values (the number given on the command line)\n",
                         i, filename, m);
                 fclose(fp);
                 return -1;
             }
             if (parse_nonneg_int(tok, &value) != 0) {
-                fprintf(stderr,
-                        "Error: invalid value \"%s\" for customer %d in \"%s\"\n",
+                printf(
+                        "Error: Invalid value \"%s\" for customer %d in \"%s\"\n",
                         tok, i, filename);
                 fclose(fp);
                 return -1;
             }
             if (value > total[j]) {
-                fprintf(stderr,
-                        "Error: customer %d's maximum claim for resource %d (%d) "
+                printf(
+                        "Error: Customer %d's maximum claim for resource %d (%d) "
                         "exceeds the total instances in the system (%d)\n",
                         i, j, value, total[j]);
                 fclose(fp);
                 return -1;
             }
             maximum[i][j] = value;
-            need[i][j]    = value;              /* allocation starts at 0 */
+            need[i][j]    = value;
             j++;
             tok = strtok(NULL, ", \t\r\n");
         }
         if (j != m) {
-            fprintf(stderr,
-                    "Error: customer %d in \"%s\" has %d resource values, "
+            printf(
+                    "Error: Customer %d in \"%s\" has %d resource values, "
                     "but %d resource types were given on the command line\n",
                     i, filename, j, m);
             fclose(fp);
@@ -183,7 +190,7 @@ static int is_safe(int *seq_out)
     int *finish = xmalloc(sizeof(int) * n);
     int  count  = 0;
 
-    // Steps 1 documented: work = available, finish[i] = false
+    // Step 1 documented: work = available, finish[i] = false
     memcpy(work, available, sizeof(int) * m);
     memset(finish, 0, sizeof(int) * n);
 
@@ -225,61 +232,82 @@ static int is_safe(int *seq_out)
     return count == n;
 }
 
-/* ------------------------------------------------------------------ */
-/* Parse "<customer> <r1> ... <rm>" from the remaining strtok tokens. */
-/* Returns 0 on success, -1 (after printing an error) on failure.     */
-/* ------------------------------------------------------------------ */
-static int parse_customer_and_vector(const char *cmd, int *customer, int *vec)
+// print the format error for a malformed RQ or RL command, e.g. with m = 4:
+//   Error: RQ [customer] [resource 1] [resource 2] [resource 3] [resource 4]
+static void print_format_error(const char *cmd)
 {
-    char *tok = strtok(NULL, " \t\r\n");
+    printf("Error: %s [customer]", cmd);
+    for (int j = 1; j <= m; j++)
+        printf(" [resource %d]", j);
+    printf("\n");
+}
 
-    if (tok == NULL) {
-        printf("Error: %s needs a customer number followed by %d resource values.\n"
-               "Usage: %s <customer 0-%d>", cmd, m, cmd, n - 1);
-        for (int j = 0; j < m; j++)
-            printf(" <r%d>", j + 1);
-        printf("\n");
+// check that one token is a whole, non-negative number and convert it
+// returns 0 on success, or -1 if it is not a valid non-negative int (prints nothing)
+static int parse_number(const char *tok, int *out)
+{
+    char *end;
+    long v;
+
+    errno = 0;
+    v = strtol(tok, &end, 10);
+
+    // the whole token must be digits, fit in an int, and not be negative
+    if (end == tok || *end != '\0' || errno == ERANGE || v < 0 || v > INT_MAX)
+        return -1;
+
+    *out = (int)v;
+    return 0;
+}
+
+// parse the numbers that follow "RQ" or "RL" on the input line:
+//   RQ <customer index> <instances of resource 1> ... <instances of resource m>
+// args      = the rest of the line after the 2 command letters
+// customer  = receives the first number (the customer thread index)
+// instances = receives all the numbers after it (array of m ints),
+//             i.e. the requested or released instances of each resource type
+// returns 0 if everything is valid, or -1 after printing an error
+static int parse_command_numbers(char *args, const char *cmd,
+                                 int *customer, int *instances)
+{
+    // 1. the first number is the customer thread index
+    char *tok = strtok(args, " \t\r\n");
+    if (tok == NULL || parse_number(tok, customer) != 0) {
+        print_format_error(cmd);
         return -1;
     }
-    if (parse_nonneg_int(tok, customer) != 0 || *customer >= n) {
-        printf("Error: invalid customer number \"%s\". It must be an integer "
-               "from 0 to %d.\n", tok, n - 1);
-        return -1;
-    }
 
-    int j = 0;
+    // 2. all the numbers after it, until the end of the line, are the instances
+    int count = 0;
     while ((tok = strtok(NULL, " \t\r\n")) != NULL) {
-        if (j >= m) {
-            printf("Error: too many resource values. Expected exactly %d.\n",
-                   m);
+        int value;
+        if (parse_number(tok, &value) != 0) {
+            print_format_error(cmd);
             return -1;
         }
-        if (parse_nonneg_int(tok, &vec[j]) != 0) {
-            printf("Error: invalid resource value \"%s\". Resource values must "
-                   "be non-negative integers.\n", tok);
-            return -1;
-        }
-        j++;
+        if (count < m)
+            instances[count] = value;
+        count++;
     }
-    if (j != m) {
-        printf("Error: expected %d resource values but got %d.\n",
-               m, j);
+
+    // 3. there must be exactly one value per resource type
+    if (count != m) {
+        print_format_error(cmd);
         return -1;
     }
+
+    // 4. the customer index must refer to an existing customer
+    if (*customer >= n) {
+        printf("Error: Customer index must be between 0 and %d\n", n - 1);
+        return -1;
+    }
+
     return 0;
 }
 
 // RQ command for Resource-Request Algorithm
-static void request_resources(void)
+static void request_resources(int customer, const int *request)
 {
-    int  customer;
-    int *request = xmalloc(sizeof(int) * m);
-
-    if (parse_customer_and_vector("RQ", &customer, request) != 0) {
-        free(request);
-        return;
-    }
-
     pthread_mutex_lock(&lock);
 
     // Step 1 documented: request_i <= need_i, otherwise raise since process requests more than total available
@@ -289,7 +317,6 @@ static void request_resources(void)
                    "(Requested %d, still need %d.) Request is denied.\n",
                    customer, j, request[j], need[customer][j]);
             pthread_mutex_unlock(&lock);
-            free(request);
             return;
         }
     }
@@ -301,7 +328,6 @@ static void request_resources(void)
                     "(Requested %d, available %d.) This request must wait. Request is denied.\n",
                     customer, j, request[j], available[j]);
             pthread_mutex_unlock(&lock);
-            free(request);
             return;
         }
     }
@@ -328,29 +354,17 @@ static void request_resources(void)
     }
 
     pthread_mutex_unlock(&lock);
-    free(request);
 }
 
 // RL command for Resource Release, after a request is granted so that its thread can finish running
-static void release_resources(void)
+static void release_resources(int customer, const int *release)
 {
-    int customer;
-    int *release = xmalloc(sizeof(int) * m);
-
-    if (parse_customer_and_vector("RL", &customer, release) != 0) {
-        free(release);
-        return;
-    }
-
     pthread_mutex_lock(&lock);
 
     for (int j = 0; j < m; j++) {
         if (release[j] > allocation[customer][j]) {
-            printf("Error: Customer %d cannot release %d instances of resource %d.\n"
-                    "It currently holds %d.\n",
-                    customer, release[j], j, allocation[customer][j]);
+            printf("Error: Cannot release more resources than allocated\n");
             pthread_mutex_unlock(&lock);
-            free(release);
             return;
         }
     }
@@ -363,7 +377,6 @@ static void release_resources(void)
     printf("The resources have been released successfully.\n");
 
     pthread_mutex_unlock(&lock);
-    free(release);
 }
 
 // Status command for printing the resources current status
@@ -428,8 +441,7 @@ static void *customer_thread(void *arg)
     turn++;
     pthread_cond_broadcast(&turn_cond);
     pthread_mutex_unlock(&lock);
-
-    return NULL;
+    pthread_exit(NULL);
 }
 
 // function to find the safe sequence
@@ -465,9 +477,9 @@ static void run(void)
     }
 
     if (created < n) {
-        // unblock busy waiting customer  threads
+        // unblock busy waiting customer threads
         pthread_mutex_lock(&lock);
-        fprintf(stderr, "Error: could not create all threads.\n");
+        printf( "Error: could not create all threads.\n");
         pthread_mutex_unlock(&lock);
     }
 
@@ -484,31 +496,39 @@ int main(int argc, char *argv[])
     char line[LINE_LEN];
 
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <r1> <r2> ... <rm>\n"
-                        "Example: %s 10 5 7 8\n", argv[0], argv[0]);
-        return EXIT_FAILURE;
+        printf("Parameters missing\n");
+        printf("Please input: %s <r1> <r2> ... <rm>   (e.g. %s 10 5 7 8)\n", argv[0], argv[0]);
+        return 1;
     }
 
-    // initialize the available array from the command line inputs
+    // 1. command line: ./banker int0 int1 ... intm-1
+    //    each argument is the number of instances of one resource type,
+    //    so m = number of arguments, and they initialize the available array
     m = argc - 1;
     total     = xmalloc(sizeof(int) * m);
     available = xmalloc(sizeof(int) * m);
     for (int j = 0; j < m; j++) {
         if (parse_nonneg_int(argv[j + 1], &available[j]) != 0) {
-            fprintf(stderr, "Error: \"%s\" is not a valid number of resources. "
+            printf( "Error: \"%s\" is not a valid number of resources. "
                             "Use non-negative integers.\n", argv[j + 1]);
-            return EXIT_FAILURE;
+            free(total);
+            free(available);
+            return 1;
         }
         total[j] = available[j];
     }
 
-    // initialize maximum array (max needs) from the INPUT_FILE 
-    if (read_input_file(INPUT_FILE) != 0)
-        return EXIT_FAILURE;
-    safe_seq = xmalloc(sizeof(int) * n);
-    printf("Number of Customers: %d\n", n);
     printf("Currently Available resources: ");
     print_vector(available, m);
+    fflush(stdout);
+
+    // 2. input file: each row = one customer's maximum need of each resource type
+    //    this sets n = number of customers and initializes maximum (and need)
+    if (read_input_file(INPUT_FILE) != 0)
+        return 1;
+    safe_seq = xmalloc(sizeof(int) * n);
+
+    printf("Number of Customers: %d\n", n);
     printf("Maximum resources from file:\n");
     print_matrix(maximum, n, m);
 
@@ -523,23 +543,34 @@ int main(int argc, char *argv[])
             break;
         }
 
-        // define whitespace-only input
+        // skip any leading spaces, then check whether the first 2 letters are RQ or RL
+        char *p = line + strspn(line, " \t");
+        if (strncasecmp(p, "RQ", 2) == 0 || strncasecmp(p, "RL", 2) == 0) {
+            int  is_request = (p[1] == 'Q' || p[1] == 'q');
+            const char *name = is_request ? "RQ" : "RL";
+            int  customer;
+            int *instances = xmalloc(sizeof(int) * m);
+
+            // read the customer index, then the instances array, from the rest of the line
+            if (parse_command_numbers(p + 2, name, &customer, instances) == 0) {
+                if (is_request)
+                    request_resources(customer, instances);   // resource-request algorithm
+                else
+                    release_resources(customer, instances);   // resource release
+            }
+            free(instances);
+            continue;
+        }
+
+        // raise error when Enter Command receives null or whitespaces only
         char *cmd = strtok(line, " \t\r\n");
+        if (cmd == NULL)
+            continue;
 
-        // // treat whitespace-only input as invalid
-        // if (cmd == NULL) {
-        //     printf("Invalid input, use one of RQ, RL, Status, Run, Exit\n");
-        //     continue;
-        // }
-
-        // prompt the user to Enter Command: again if the entered input is whitespace-only
-        if (strcasecmp(cmd, "RQ") == 0) {
-            request_resources();
-        } else if (strcasecmp(cmd, "RL") == 0) {
-            release_resources();
-        } else if (strcasecmp(cmd, "Status") == 0 ||
-                   strcasecmp(cmd, "Run") == 0 ||
-                   strcasecmp(cmd, "Exit") == 0) {
+        // other than leading by RQ or RL, the first word of the line is the command (Status/Run/Exit)
+        if (strcasecmp(cmd, "Status") == 0 ||
+            strcasecmp(cmd, "Run") == 0 ||
+            strcasecmp(cmd, "Exit") == 0) {
             if (strtok(NULL, " \t\r\n") != NULL) {
                 printf("Error: %s takes no arguments.\n", cmd);
                 continue;
@@ -555,6 +586,7 @@ int main(int argc, char *argv[])
         }
     }
 
+    // free up allocated memory
     free(total);
     free(available);
     free(safe_seq);
@@ -563,6 +595,5 @@ int main(int argc, char *argv[])
     free_matrix(need, n);
     pthread_mutex_destroy(&lock);
     pthread_cond_destroy(&turn_cond);
-
-    return EXIT_SUCCESS;
+    return 0;
 }
